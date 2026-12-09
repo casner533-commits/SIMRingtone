@@ -1,4 +1,4 @@
-// SIMRingtone v0.3 — 双卡铃声
+// SIMRingtone v0.4 — 双卡铃声
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -76,38 +76,29 @@ static NSString *SRTone(id call) {
     return [d isKindOfClass:[NSString class]] ? d : nil;
 }
 
-static void SRDump(NSString *cls) {
-    Class c = objc_getClass(cls.UTF8String);
-    if (!c) { SRLog(@"class %@ 不存在", cls); return; }
-    unsigned int n = 0;
-    Method *ms = class_copyMethodList(c, &n);
-    NSMutableString *s = [NSMutableString string];
-    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"%@ ", NSStringFromSelector(method_getName(ms[i]))];
-    free(ms);
-    SRLog(@"=== %@ (%u) ===\n%@", cls, n, s);
-}
-
-static IMP gOrigSetURL;
-static void SRSetURL(id self, SEL _cmd, id url) {
-    @autoreleasepool {
+static IMP gOrigURL;
+static id SRPlayerURL(id self, SEL _cmd, id url, NSError **err) {
+    @try {
         id call = SRIncomingCall();
-        SRLog(@"PH setRingtoneSoundURL: %@ | call=%@ uuid=%@ name=%@",
+        SRLog(@"AVAudioPlayer URL=%@ call=%@ uuid=%@ name=%@",
               url, call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
         NSString *tone = SRTone(call);
         if (tone.length) {
             SRLog(@"override -> %@", tone);
             url = [NSURL fileURLWithPath:tone];
         }
-        @try { ((void (*)(id, SEL, id))gOrigSetURL)(self, _cmd, url); }
-        @catch (NSException *e) { SRLog(@"exc %@", e.reason); }
-    }
+    } @catch (NSException *e) { SRLog(@"exc %@", e.reason); }
+    return ((id (*)(id, SEL, id, NSError **))gOrigURL)(self, _cmd, url, err);
 }
 
-static IMP gOrigPlay;
-static id SRPlay(id self, SEL _cmd) {
-    id call = SRIncomingCall();
-    SRLog(@"PH startRingtone call=%@ uuid=%@ name=%@", call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
-    return ((id (*)(id, SEL))gOrigPlay)(self, _cmd);
+static IMP gOrigData;
+static id SRPlayerData(id self, SEL _cmd, id data, NSError **err) {
+    @try {
+        id call = SRIncomingCall();
+        SRLog(@"AVAudioPlayer DATA=%lu call=%@ uuid=%@ name=%@",
+              (unsigned long)[data length], call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
+    } @catch (NSException *e) { SRLog(@"exc %@", e.reason); }
+    return ((id (*)(id, SEL, id, NSError **))gOrigData)(self, _cmd, data, err);
 }
 
 static void SRHook(Class c, SEL sel, IMP imp, IMP *orig) {
@@ -119,15 +110,10 @@ static void SRHook(Class c, SEL sel, IMP imp, IMP *orig) {
 
 __attribute__((constructor)) static void SRInit(void) {
     @autoreleasepool {
-        NSString *pn = [[NSProcessInfo processInfo] processName];
-        SRLog(@"=== v0.3 %@ ===", pn);
-        if ([pn containsString:@"InCallService"]) {
-            SRDump(@"PHRingtoneController");
-            Class c = objc_getClass("PHRingtoneController");
-            if (c) {
-                SRHook(c, NSSelectorFromString(@"setRingtoneSoundURL:"), (IMP)SRSetURL, &gOrigSetURL);
-                SRHook(c, NSSelectorFromString(@"startRingtone"), (IMP)SRPlay, &gOrigPlay);
-            }
-        }
+        SRLog(@"=== v0.4 %@ ===", [[NSProcessInfo processInfo] processName]);
+        Class p = objc_getClass("AVAudioPlayer");
+        if (!p) { SRLog(@"AVAudioPlayer 不存在"); return; }
+        SRHook(p, NSSelectorFromString(@"initWithContentsOfURL:error:"), (IMP)SRPlayerURL, &gOrigURL);
+        SRHook(p, NSSelectorFromString(@"initWithData:error:"), (IMP)SRPlayerData, &gOrigData);
     }
 }

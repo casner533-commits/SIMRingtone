@@ -1,4 +1,4 @@
-// SIMRingtone v0.8 — 拦 AudioServices
+// SIMRingtone v0.9 — 探 AVSystemController
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -24,80 +24,48 @@ static void SRLog(NSString *fmt, ...) {
              [[NSProcessInfo processInfo] processName], m]);
 }
 
-static id SRMsg(id o, SEL s) { return ((id (*)(id, SEL))objc_msgSend)(o, s); }
-
-static NSString *SRInfo(void) {
-    Class c = objc_getClass("TUCallCenter");
-    if (!c || ![c respondsToSelector:@selector(defaultCenter)]) return @"cc=nil";
-    id cc = ((id (*)(id, SEL))objc_msgSend)((id)c, @selector(defaultCenter));
-    if (!cc) return @"cc=nil";
-    id call = nil;
-    for (NSString *n in @[@"incomingCall", @"frontmostCall", @"currentCall"]) {
-        SEL s = NSSelectorFromString(n);
-        if ([cc respondsToSelector:s]) { call = SRMsg(cc, s); if (call) break; }
-    }
-    if (!call) return @"call=nil";
-    NSString *u = nil, *nm = nil;
-    SEL us = NSSelectorFromString(@"localSenderIdentityUUID");
-    if ([call respondsToSelector:us]) { id v = SRMsg(call, us); u = v ? [v description] : nil; }
-    SEL ss = NSSelectorFromString(@"localSenderIdentity");
-    if ([call respondsToSelector:ss]) {
-        id si = SRMsg(call, ss);
-        if (si) { SEL ns = NSSelectorFromString(@"localizedName"); if ([si respondsToSelector:ns]) { id v = SRMsg(si, ns); nm = v ? [v description] : nil; } }
-    }
-    return [NSString stringWithFormat:@"uuid=%@ name=%@", u, nm];
-}
-
-typedef uint32_t SRSoundID;
-
-static void (*gPlay)(SRSoundID);
-static void (*gPlayC)(SRSoundID, void (^)(void));
-static void (*gAlert)(SRSoundID);
-
-static void SRPlay(SRSoundID sid) {
-    SRLog(@"PlaySystemSound %u | %@", (unsigned)sid, SRInfo());
-    gPlay(sid);
-}
-
-static void SRPlayC(SRSoundID sid, void (^c)(void)) {
-    SRLog(@"PlaySystemSoundWithCompletion %u | %@", (unsigned)sid, SRInfo());
-    gPlayC(sid, c);
-}
-
-static void SRAlert(SRSoundID sid) {
-    SRLog(@"PlayAlertSound %u | %@", (unsigned)sid, SRInfo());
-    gAlert(sid);
-}
-
 typedef void (*MSHookFunction_t)(void *, void *, void **);
 
-static void *SROpenSubstrate(void) {
-    const char *paths[] = {
-        "/var/jb/usr/lib/libsubstrate.dylib",
-        "/usr/lib/libsubstrate.dylib",
-        "/var/jb/usr/lib/libellekit.dylib",
-    };
-    for (int i = 0; i < 3; i++) {
-        void *h = dlopen(paths[i], RTLD_NOW);
-        if (h) { SRLog(@"loaded %s", paths[i]); return h; }
-    }
-    SRLog(@"substrate 加载失败");
-    return NULL;
+static void SRDump(NSString *cls) {
+    Class c = objc_getClass(cls.UTF8String);
+    if (!c) { SRLog(@"class %@ 不存在", cls); return; }
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    NSMutableString *s = [NSMutableString string];
+    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"%@ ", NSStringFromSelector(method_getName(ms[i]))];
+    free(ms);
+    SRLog(@"=== %@ (%u) === %@", cls, n, s);
+}
+
+static IMP gSet, gGet;
+
+static BOOL SRSet(id self, SEL _cmd, id val, id key, id *err) {
+    NSString *v = [val isKindOfClass:[NSString class]] ? val : [val description];
+    if (v.length > 120) v = [v substringToIndex:120];
+    SRLog(@"AVSC set %@ = %@", key, v);
+    return ((BOOL (*)(id, SEL, id, id, id *))gSet)(self, _cmd, val, key, err);
+}
+
+static id SRGet(id self, SEL _cmd, id val, id key, id *err) {
+    id r = ((id (*)(id, SEL, id, id, id *))gGet)(self, _cmd, val, key, err);
+    SRLog(@"AVSC get %@ = %@", key, r);
+    return r;
 }
 
 __attribute__((constructor)) static void SRInit(void) {
     @autoreleasepool {
-        SRLog(@"=== v0.8 %@ ===", [[NSProcessInfo processInfo] processName]);
-        void *h = SROpenSubstrate();
-        if (!h) return;
+        SRLog(@"=== v0.9 %@ ===", [[NSProcessInfo processInfo] processName]);
+        SRDump(@"AVSystemController");
+        void *h = dlopen("/var/jb/usr/lib/libsubstrate.dylib", RTLD_NOW);
+        if (!h) { SRLog(@"substrate 加载失败"); return; }
         MSHookFunction_t hookfunc = (MSHookFunction_t)dlsym(h, "MSHookFunction");
-        if (!hookfunc) { SRLog(@"无 MSHookFunction"); return; }
-        void *play = dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSound");
-        void *playc = dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSoundWithCompletion");
-        void *alert = dlsym(RTLD_DEFAULT, "AudioServicesPlayAlertSound");
-        if (play) hookfunc(play, (void *)SRPlay, (void **)&gPlay);
-        if (playc) hookfunc(playc, (void *)SRPlayC, (void **)&gPlayC);
-        if (alert) hookfunc(alert, (void *)SRAlert, (void **)&gAlert);
-        SRLog(@"hooks play=%p playc=%p alert=%p", play, playc, alert);
+        Class c = objc_getClass("AVSystemController");
+        if (!c || !hookfunc) { SRLog(@"无类或无 hook"); return; }
+        Method m = class_getInstanceMethod(c, NSSelectorFromString(@"setAttribute:forKey:error:"));
+        if (m) hookfunc((void *)method_getImplementation(m), (void *)SRSet, (void **)&gSet);
+        else SRLog(@"missing setAttribute");
+        Method g = class_getInstanceMethod(c, NSSelectorFromString(@"getAttribute:forKey:error:"));
+        if (g) hookfunc((void *)method_getImplementation(g), (void *)SRGet, (void **)&gGet);
+        else SRLog(@"missing getAttribute");
     }
 }

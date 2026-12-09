@@ -1,4 +1,4 @@
-// SIMRingtone v0.4 — 双卡铃声
+// SIMRingtone v0.5 — 定位铃声播放入口
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -6,7 +6,6 @@
 #import <unistd.h>
 
 #define LOG_PATH "/tmp/SIMRingtone.log"
-#define CFG_PATH @"/var/mobile/Documents/SIMRingtone.plist"
 
 static void SRWrite(NSString *s) {
     int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -26,14 +25,10 @@ static void SRLog(NSString *fmt, ...) {
 
 static id SRMsg(id o, SEL s) { return ((id (*)(id, SEL))objc_msgSend)(o, s); }
 
-static id SRCallCenter(void) {
+static id SRIncomingCall(void) {
     Class c = objc_getClass("TUCallCenter");
     if (!c || ![c respondsToSelector:@selector(defaultCenter)]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)((id)c, @selector(defaultCenter));
-}
-
-static id SRIncomingCall(void) {
-    id cc = SRCallCenter();
+    id cc = ((id (*)(id, SEL))objc_msgSend)((id)c, @selector(defaultCenter));
     if (!cc) return nil;
     for (NSString *n in @[@"incomingCall", @"frontmostCall", @"currentCall"]) {
         SEL s = NSSelectorFromString(n);
@@ -45,60 +40,21 @@ static id SRIncomingCall(void) {
     return nil;
 }
 
-static NSString *SRUUID(id call) {
-    SEL s = NSSelectorFromString(@"localSenderIdentityUUID");
-    if (!call || ![call respondsToSelector:s]) return nil;
-    id v = SRMsg(call, s);
-    return v ? [v description] : nil;
-}
-
-static NSString *SRNAME(id call) {
-    SEL s = NSSelectorFromString(@"localSenderIdentity");
-    if (!call || ![call respondsToSelector:s]) return nil;
-    id si = SRMsg(call, s);
-    if (!si) return nil;
-    SEL n = NSSelectorFromString(@"localizedName");
-    if (![si respondsToSelector:n]) return nil;
-    id v = SRMsg(si, n);
-    return v ? [v description] : nil;
-}
-
-static NSString *SRTone(id call) {
-    NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:CFG_PATH];
-    if (![cfg isKindOfClass:[NSDictionary class]]) return nil;
-    NSString *u = SRUUID(call), *n = SRNAME(call);
-    for (NSString *k in cfg) {
-        id v = cfg[k];
-        if (![v isKindOfClass:[NSString class]]) continue;
-        if ((u && [k isEqualToString:u]) || (n && [k isEqualToString:n])) return v;
-    }
-    id d = cfg[@"default"];
-    return [d isKindOfClass:[NSString class]] ? d : nil;
-}
-
-static IMP gOrigURL;
-static id SRPlayerURL(id self, SEL _cmd, id url, NSError **err) {
-    @try {
-        id call = SRIncomingCall();
-        SRLog(@"AVAudioPlayer URL=%@ call=%@ uuid=%@ name=%@",
-              url, call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
-        NSString *tone = SRTone(call);
-        if (tone.length) {
-            SRLog(@"override -> %@", tone);
-            url = [NSURL fileURLWithPath:tone];
+static NSString *SRInfo(void) {
+    id call = SRIncomingCall();
+    if (!call) return @"call=nil";
+    NSString *u = nil, *n = nil;
+    SEL us = NSSelectorFromString(@"localSenderIdentityUUID");
+    if ([call respondsToSelector:us]) { id v = SRMsg(call, us); u = v ? [v description] : nil; }
+    SEL ss = NSSelectorFromString(@"localSenderIdentity");
+    if ([call respondsToSelector:ss]) {
+        id si = SRMsg(call, ss);
+        if (si) {
+            SEL ns = NSSelectorFromString(@"localizedName");
+            if ([si respondsToSelector:ns]) { id v = SRMsg(si, ns); n = v ? [v description] : nil; }
         }
-    } @catch (NSException *e) { SRLog(@"exc %@", e.reason); }
-    return ((id (*)(id, SEL, id, NSError **))gOrigURL)(self, _cmd, url, err);
-}
-
-static IMP gOrigData;
-static id SRPlayerData(id self, SEL _cmd, id data, NSError **err) {
-    @try {
-        id call = SRIncomingCall();
-        SRLog(@"AVAudioPlayer DATA=%lu call=%@ uuid=%@ name=%@",
-              (unsigned long)[data length], call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
-    } @catch (NSException *e) { SRLog(@"exc %@", e.reason); }
-    return ((id (*)(id, SEL, id, NSError **))gOrigData)(self, _cmd, data, err);
+    }
+    return [NSString stringWithFormat:@"uuid=%@ name=%@", u, n];
 }
 
 static void SRHook(Class c, SEL sel, IMP imp, IMP *orig) {
@@ -108,12 +64,54 @@ static void SRHook(Class c, SEL sel, IMP imp, IMP *orig) {
     *orig = method_setImplementation(m, imp);
 }
 
+static IMP gSoundID;
+static unsigned int SRSoundID(id self, SEL _cmd, id ident) {
+    unsigned int r = ((unsigned int (*)(id, SEL, id))gSoundID)(self, _cmd, ident);
+    SRLog(@"TL soundID(%@)=%u | %@", ident, r, SRInfo());
+    return r;
+}
+
+static IMP gCopyPath;
+static id SRCopyPath(id self, SEL _cmd, id ident) {
+    id r = ((id (*)(id, SEL, id))gCopyPath)(self, _cmd, ident);
+    SRLog(@"TL copyPath(%@)=%@ | %@", ident, r, SRInfo());
+    return r;
+}
+
+static IMP gPlayType;
+static void SRPlayType(id self, SEL _cmd, long long type) {
+    SRLog(@"TLAlert playAlertForType(%lld) | %@", type, SRInfo());
+    ((void (*)(id, SEL, long long))gPlayType)(self, _cmd, type);
+}
+
+static IMP gPlayHandler;
+static void SRPlayHandler(id self, SEL _cmd, id h) {
+    SRLog(@"TLAlert playWithCompletionHandler | %@", SRInfo());
+    ((void (*)(id, SEL, id))gPlayHandler)(self, _cmd, h);
+}
+
+static IMP gPlayAlert2;
+static void SRPlayAlert2(id self, SEL _cmd, id alert, id h) {
+    SRLog(@"TLASC playAlert | %@", SRInfo());
+    ((void (*)(id, SEL, id, id))gPlayAlert2)(self, _cmd, alert, h);
+}
+
 __attribute__((constructor)) static void SRInit(void) {
     @autoreleasepool {
-        SRLog(@"=== v0.4 %@ ===", [[NSProcessInfo processInfo] processName]);
-        Class p = objc_getClass("AVAudioPlayer");
-        if (!p) { SRLog(@"AVAudioPlayer 不存在"); return; }
-        SRHook(p, NSSelectorFromString(@"initWithContentsOfURL:error:"), (IMP)SRPlayerURL, &gOrigURL);
-        SRHook(p, NSSelectorFromString(@"initWithData:error:"), (IMP)SRPlayerData, &gOrigData);
+        SRLog(@"=== v0.5 %@ ===", [[NSProcessInfo processInfo] processName]);
+        Class tm = objc_getClass("TLToneManager");
+        if (tm) {
+            SRHook(tm, NSSelectorFromString(@"soundIDForToneIdentifier:"), (IMP)SRSoundID, &gSoundID);
+            SRHook(tm, NSSelectorFromString(@"copyPathOfRingtoneWithIdentifier:"), (IMP)SRCopyPath, &gCopyPath);
+        } else SRLog(@"no TLToneManager");
+        Class ta = objc_getClass("TLAlert");
+        if (ta) {
+            SRHook(ta, NSSelectorFromString(@"playAlertForType:"), (IMP)SRPlayType, &gPlayType);
+            SRHook(ta, NSSelectorFromString(@"playWithCompletionHandler:"), (IMP)SRPlayHandler, &gPlayHandler);
+        } else SRLog(@"no TLAlert");
+        Class sc = objc_getClass("TLAlertSystemSoundController");
+        if (sc) {
+            SRHook(sc, NSSelectorFromString(@"playAlert:withCompletionHandler:"), (IMP)SRPlayAlert2, &gPlayAlert2);
+        } else SRLog(@"no TLAlertSystemSoundController");
     }
 }

@@ -3,7 +3,7 @@
 
 # SDK 15.6 / 最低部署 15.0。若本机 theos/sdks 里没有 iPhoneOS15.6.sdk,
 # 把 15.6 换成 latest(会挑最新那个),或换成你实际下载的版本号。
-TARGET := iphone:clang:15.6:15.0
+TARGET := iphone:clang:latest:15.0
 
 # iPhone 13 Pro Max = A15 = arm64e 系统进程,Two slices 都要。
 ARCHS := arm64 arm64e

@@ -1,4 +1,4 @@
-// SIMRingtone v0.2 — 双卡铃声
+// SIMRingtone v0.3 — 双卡铃声
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -20,16 +20,11 @@ static void SRLog(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     NSString *m = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
-    SRWrite([NSString stringWithFormat:@"[%d %@] %@\n", getpid(),
+    SRWrite([NSString stringWithFormat:@"[%@] %@\n",
              [[NSProcessInfo processInfo] processName], m]);
 }
 
-static id SRMsg(id o, SEL s) {
-    return ((id (*)(id, SEL))objc_msgSend)(o, s);
-}
-static void SRMsgV(id o, SEL s, id a) {
-    ((void (*)(id, SEL, id))objc_msgSend)(o, s, a);
-}
+static id SRMsg(id o, SEL s) { return ((id (*)(id, SEL))objc_msgSend)(o, s); }
 
 static id SRCallCenter(void) {
     Class c = objc_getClass("TUCallCenter");
@@ -40,8 +35,7 @@ static id SRCallCenter(void) {
 static id SRIncomingCall(void) {
     id cc = SRCallCenter();
     if (!cc) return nil;
-    NSArray *sels = @[@"incomingCall", @"frontmostCall", @"currentCall"];
-    for (NSString *n in sels) {
+    for (NSString *n in @[@"incomingCall", @"frontmostCall", @"currentCall"]) {
         SEL s = NSSelectorFromString(n);
         if ([cc respondsToSelector:s]) {
             id v = SRMsg(cc, s);
@@ -82,52 +76,58 @@ static NSString *SRTone(id call) {
     return [d isKindOfClass:[NSString class]] ? d : nil;
 }
 
-static IMP gOrigAlert;
-static id SRAttach(id self, SEL _cmd, id cfg) {
-    @autoreleasepool {
-        @try {
-            id call = SRIncomingCall();
-            id type = nil;
-            SEL ts = NSSelectorFromString(@"type");
-            if ([cfg respondsToSelector:ts]) type = SRMsg(cfg, ts);
-            SRLog(@"alert cfg type=%@ call=%@ uuid=%@ name=%@",
-                  type, call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
-            NSString *tone = SRTone(call);
-            if (tone.length) {
-                SEL set = NSSelectorFromString(@"setExternalToneFileURL:");
-                if ([cfg respondsToSelector:set]) {
-                    SRMsgV(cfg, set, [NSURL fileURLWithPath:tone]);
-                    SRLog(@"override -> %@", tone);
-                }
-            }
-        } @catch (NSException *e) {
-            SRLog(@"exc %@", e.reason);
-        }
-    }
-    return ((id (*)(id, SEL, id))gOrigAlert)(self, _cmd, cfg);
+static void SRDump(NSString *cls) {
+    Class c = objc_getClass(cls.UTF8String);
+    if (!c) { SRLog(@"class %@ 不存在", cls); return; }
+    unsigned int n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    NSMutableString *s = [NSMutableString string];
+    for (unsigned int i = 0; i < n; i++) [s appendFormat:@"%@ ", NSStringFromSelector(method_getName(ms[i]))];
+    free(ms);
+    SRLog(@"=== %@ (%u) ===\n%@", cls, n, s);
 }
 
-static IMP gOrigPath;
-static id SRFilePath(id self, SEL _cmd, id ident) {
-    id r = ((id (*)(id, SEL, id))gOrigPath)(self, _cmd, ident);
-    @try { SRLog(@"tone %@ -> %@", ident, r); } @catch (NSException *e) {}
-    return r;
+static IMP gOrigSetURL;
+static void SRSetURL(id self, SEL _cmd, id url) {
+    @autoreleasepool {
+        id call = SRIncomingCall();
+        SRLog(@"PH setRingtoneSoundURL: %@ | call=%@ uuid=%@ name=%@",
+              url, call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
+        NSString *tone = SRTone(call);
+        if (tone.length) {
+            SRLog(@"override -> %@", tone);
+            url = [NSURL fileURLWithPath:tone];
+        }
+        @try { ((void (*)(id, SEL, id))gOrigSetURL)(self, _cmd, url); }
+        @catch (NSException *e) { SRLog(@"exc %@", e.reason); }
+    }
+}
+
+static IMP gOrigPlay;
+static id SRPlay(id self, SEL _cmd) {
+    id call = SRIncomingCall();
+    SRLog(@"PH startRingtone call=%@ uuid=%@ name=%@", call ? @"YES" : @"nil", SRUUID(call), SRNAME(call));
+    return ((id (*)(id, SEL))gOrigPlay)(self, _cmd);
 }
 
 static void SRHook(Class c, SEL sel, IMP imp, IMP *orig) {
-    Method m = class_getClassMethod(c, sel);
-    if (m) { *orig = method_setImplementation(m, imp); return; }
-    m = class_getInstanceMethod(c, sel);
-    if (m) { *orig = method_setImplementation(m, imp); return; }
-    SRLog(@"missing %@", NSStringFromSelector(sel));
+    Method m = class_getInstanceMethod(c, sel);
+    if (!m) m = class_getClassMethod(c, sel);
+    if (!m) { SRLog(@"missing %@", NSStringFromSelector(sel)); return; }
+    *orig = method_setImplementation(m, imp);
 }
 
 __attribute__((constructor)) static void SRInit(void) {
     @autoreleasepool {
-        SRLog(@"=== v0.2 start %@ ===", [[NSProcessInfo processInfo] processName]);
-        Class a = objc_getClass("TLAlert");
-        if (a) SRHook(a, @selector(alertWithConfiguration:), (IMP)SRAttach, &gOrigAlert);
-        Class t = objc_getClass("TLToneManager");
-        if (t) SRHook(t, @selector(filePathForToneIdentifier:), (IMP)SRFilePath, &gOrigPath);
+        NSString *pn = [[NSProcessInfo processInfo] processName];
+        SRLog(@"=== v0.3 %@ ===", pn);
+        if ([pn containsString:@"InCallService"]) {
+            SRDump(@"PHRingtoneController");
+            Class c = objc_getClass("PHRingtoneController");
+            if (c) {
+                SRHook(c, NSSelectorFromString(@"setRingtoneSoundURL:"), (IMP)SRSetURL, &gOrigSetURL);
+                SRHook(c, NSSelectorFromString(@"startRingtone"), (IMP)SRPlay, &gOrigPlay);
+            }
+        }
     }
 }

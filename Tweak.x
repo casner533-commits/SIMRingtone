@@ -1,4 +1,4 @@
-// SIMRingtone v0.12 — 只挂 TUCallProvider.setRingtoneSoundURL:
+// SIMRingtone v0.13 — 只挂 AVAudioPlayer 的 URL 初始化
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -23,23 +23,23 @@ static void SRLog(NSString *fmt, ...) {
              [[NSProcessInfo processInfo] processName], m]);
 }
 
-static IMP gSet;
+static IMP gURL;
 
-static void SRSet(id self, SEL _cmd, id url) {
+static id SRPlayerURL(id self, SEL _cmd, id url, NSError **err) {
     @try {
-        SRLog(@"HOOK provider setRingtoneSoundURL: %@", url);
+        SRLog(@"HOOK playerURL %@", url);
     } @catch (NSException *e) {}
-    ((void (*)(id, SEL, id))gSet)(self, _cmd, url);
+    return ((id (*)(id, SEL, id, NSError **))gURL)(self, _cmd, url, err);
 }
 
 __attribute__((constructor)) static void SRInit(void) {
     @autoreleasepool {
-        SRLog(@"=== v0.12 %@ ===", [[NSProcessInfo processInfo] processName]);
-        Class c = objc_getClass("TUCallProvider");
-        if (!c) { SRLog(@"无 TUCallProvider"); return; }
-        Method m = class_getInstanceMethod(c, NSSelectorFromString(@"setRingtoneSoundURL:"));
-        if (!m) { SRLog(@"无 setRingtoneSoundURL:"); return; }
-        gSet = method_setImplementation(m, (IMP)SRSet);
-        SRLog(@"installed, orig=%p", gSet);
+        SRLog(@"=== v0.13 %@ ===", [[NSProcessInfo processInfo] processName]);
+        Class c = objc_getClass("AVAudioPlayer");
+        if (!c) { SRLog(@"无 AVAudioPlayer"); return; }
+        Method m = class_getInstanceMethod(c, NSSelectorFromString(@"initWithContentsOfURL:error:"));
+        if (!m) { SRLog(@"无 initWithContentsOfURL:error:"); return; }
+        gURL = method_setImplementation(m, (IMP)SRPlayerURL);
+        SRLog(@"installed, orig=%p", gURL);
     }
 }

@@ -1,7 +1,8 @@
-// SIMRingtone v0.7 — 定位铃声播放链
+// SIMRingtone v0.8 — 拦 AudioServices
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
 #import <fcntl.h>
 #import <unistd.h>
 
@@ -47,57 +48,56 @@ static NSString *SRInfo(void) {
     return [NSString stringWithFormat:@"uuid=%@ name=%@", u, nm];
 }
 
-static void SRHook(Class c, SEL sel, IMP imp, IMP *orig) {
-    Method m = class_getInstanceMethod(c, sel);
-    if (!m) m = class_getClassMethod(c, sel);
-    if (!m) { SRLog(@"missing %@", NSStringFromSelector(sel)); return; }
-    *orig = method_setImplementation(m, imp);
+typedef uint32_t SRSoundID;
+
+static void (*gPlay)(SRSoundID);
+static void (*gPlayC)(SRSoundID, void (^)(void));
+static void (*gAlert)(SRSoundID);
+
+static void SRPlay(SRSoundID sid) {
+    SRLog(@"PlaySystemSound %u | %@", (unsigned)sid, SRInfo());
+    gPlay(sid);
 }
 
-static IMP gA, gB, gC, gD, gE, gF;
+static void SRPlayC(SRSoundID sid, void (^c)(void)) {
+    SRLog(@"PlaySystemSoundWithCompletion %u | %@", (unsigned)sid, SRInfo());
+    gPlayC(sid, c);
+}
 
-static void SRPlayAlert(id self, SEL _cmd, id alert, id h) {
-    SRLog(@"playAlert %@ | %@", [self class], SRInfo());
-    ((void (*)(id, SEL, id, id))gA)(self, _cmd, alert, h);
+static void SRAlert(SRSoundID sid) {
+    SRLog(@"PlayAlertSound %u | %@", (unsigned)sid, SRInfo());
+    gAlert(sid);
 }
-static void SRPlayAlert2(id self, SEL _cmd, id alert, id h) {
-    SRLog(@"queue playAlert | %@", SRInfo());
-    ((void (*)(id, SEL, id, id))gB)(self, _cmd, alert, h);
-}
-static void SRPlayToneAlert(id self, SEL _cmd, id alert) {
-    SRLog(@"SB _playToneAlert | %@", SRInfo());
-    ((void (*)(id, SEL, id))gC)(self, _cmd, alert);
-}
-static unsigned int SRSoundID1(id self, SEL _cmd, long long t) {
-    unsigned int r = ((unsigned int (*)(id, SEL, long long))gD)(self, _cmd, t);
-    SRLog(@"toneSoundID(%lld)=%u | %@", t, r, SRInfo());
-    return r;
-}
-static id SRSoundFor(id self, SEL _cmd, id ident) {
-    id r = ((id (*)(id, SEL, id))gE)(self, _cmd, ident);
-    SRLog(@"_soundFor(%@)=%@ | %@", ident, r, SRInfo());
-    return r;
-}
-static id SRFilePath(id self, SEL _cmd, id ident) {
-    id r = ((id (*)(id, SEL, id))gF)(self, _cmd, ident);
-    SRLog(@"filePath(%@)=%@ | %@", ident, r, SRInfo());
-    return r;
+
+typedef void (*MSHookFunction_t)(void *, void *, void **);
+
+static void *SROpenSubstrate(void) {
+    const char *paths[] = {
+        "/var/jb/usr/lib/libsubstrate.dylib",
+        "/usr/lib/libsubstrate.dylib",
+        "/var/jb/usr/lib/libellekit.dylib",
+    };
+    for (int i = 0; i < 3; i++) {
+        void *h = dlopen(paths[i], RTLD_NOW);
+        if (h) { SRLog(@"loaded %s", paths[i]); return h; }
+    }
+    SRLog(@"substrate 加载失败");
+    return NULL;
 }
 
 __attribute__((constructor)) static void SRInit(void) {
     @autoreleasepool {
-        SRLog(@"=== v0.7 %@ ===", [[NSProcessInfo processInfo] processName]);
-        Class ac = objc_getClass("TLAlertController");
-        if (ac) SRHook(ac, NSSelectorFromString(@"playAlert:withCompletionHandler:"), (IMP)SRPlayAlert, &gA);
-        Class qp = objc_getClass("TLAlertQueuePlayerController");
-        if (qp) SRHook(qp, NSSelectorFromString(@"playAlert:withCompletionHandler:"), (IMP)SRPlayAlert2, &gB);
-        Class sb = objc_getClass("SBSoundController");
-        if (sb) SRHook(sb, NSSelectorFromString(@"_playToneAlert:"), (IMP)SRPlayToneAlert, &gC);
-        Class tm = objc_getClass("TLToneManager");
-        if (tm) {
-            SRHook(tm, NSSelectorFromString(@"currentToneSoundIDForAlertType:"), (IMP)SRSoundID1, &gD);
-            SRHook(tm, NSSelectorFromString(@"_soundForToneIdentifier:"), (IMP)SRSoundFor, &gE);
-            SRHook(tm, NSSelectorFromString(@"filePathForToneIdentifier:"), (IMP)SRFilePath, &gF);
-        }
+        SRLog(@"=== v0.8 %@ ===", [[NSProcessInfo processInfo] processName]);
+        void *h = SROpenSubstrate();
+        if (!h) return;
+        MSHookFunction_t hookfunc = (MSHookFunction_t)dlsym(h, "MSHookFunction");
+        if (!hookfunc) { SRLog(@"无 MSHookFunction"); return; }
+        void *play = dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSound");
+        void *playc = dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSoundWithCompletion");
+        void *alert = dlsym(RTLD_DEFAULT, "AudioServicesPlayAlertSound");
+        if (play) hookfunc(play, (void *)SRPlay, (void **)&gPlay);
+        if (playc) hookfunc(playc, (void *)SRPlayC, (void **)&gPlayC);
+        if (alert) hookfunc(alert, (void *)SRAlert, (void **)&gAlert);
+        SRLog(@"hooks play=%p playc=%p alert=%p", play, playc, alert);
     }
 }

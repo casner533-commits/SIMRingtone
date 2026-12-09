@@ -1,0 +1,9 @@
+Package: com.mjh.simringtone
+Name: SIMRingtone (Probe)
+Version: 0.1.4
+Architecture: iphoneos-arm64
+Description: 双卡分卡来电铃声 · 探针版(只读类名与来电信息,不 hook 任何方法)
+Maintainer: mjh
+Author: mjh
+Section: Tweaks
+Depends: mobilesubstrate | ellekit, firmware (>= 15.0)
